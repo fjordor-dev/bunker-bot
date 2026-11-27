@@ -1,0 +1,17 @@
+{
+  "name": "bunker-bot",
+  "version": "1.0.0",
+  "description": "A desktop robot companion living in your Obsidian sidebar.",
+  "main": "main.js",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "node esbuild.config.mjs production"
+  },
+  "dependencies": {
+    "gsap": "^3.12.5"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0",
+    "obsidian": "latest"
+  }
+}
