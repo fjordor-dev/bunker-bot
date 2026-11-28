@@ -1,8 +1,8 @@
 {
   "id": "bunker-bot",
   "name": "BunkerBot",
-  "version": "1.0.0",
-  "minAppVersion": "1.0.0",
+  "version": "1.0.1",
+  "minAppVersion": "1.0.1",
   "description": "A playful desktop robot companion with drag-and-drop physics, a Pomodoro timer, daily rhythm, and seasonal modes.",
   "author": "fjordor-dev",
   "authorUrl": "https://github.com/fjordor-dev",
