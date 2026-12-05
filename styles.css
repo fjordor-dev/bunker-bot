@@ -252,3 +252,109 @@
   padding: 12px;
   line-height: 1.4;
 }
+
+/* === Etapp 1: Living sky, Accent eyes & Pixel plant === */
+.bunker-bot-sky {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  transition: background 1.2s ease;
+  opacity: 0.9;
+}
+.bunker-bot-sky.is-dawn { background: linear-gradient(180deg, rgba(251, 146, 60, 0.22) 0%, rgba(168, 85, 247, 0.14) 55%, transparent 100%); }
+.bunker-bot-sky.is-day { background: linear-gradient(180deg, rgba(56, 189, 248, 0.16) 0%, rgba(56, 189, 248, 0.04) 60%, transparent 100%); }
+.bunker-bot-sky.is-dusk { background: linear-gradient(180deg, rgba(139, 92, 246, 0.24) 0%, rgba(249, 115, 22, 0.14) 55%, transparent 100%); }
+.bunker-bot-sky.is-night { background: linear-gradient(180deg, rgba(15, 23, 42, 0.65) 0%, rgba(30, 41, 59, 0.25) 65%, transparent 100%); }
+.bb-sun {
+  position: absolute; top: 14px; right: 18px; width: 22px; height: 22px;
+  border-radius: 50%; background: #facc15; box-shadow: 0 0 18px rgba(250, 204, 21, 0.55); opacity: 0.75;
+}
+.bb-sun.is-low { top: 34px; background: #fb923c; box-shadow: 0 0 20px rgba(251, 146, 60, 0.6); }
+.bb-moon {
+  position: absolute; top: 14px; right: 20px; width: 20px; height: 20px;
+  border-radius: 50%; box-shadow: inset -6px -2px 0 0 #e2e8f0; filter: drop-shadow(0 0 6px rgba(226, 232, 240, 0.45)); opacity: 0.85;
+}
+.bb-star {
+  position: absolute; width: 3px; height: 3px; border-radius: 50%; background: #f8fafc;
+  animation: bb-twinkle 3.2s ease-in-out infinite;
+}
+@keyframes bb-twinkle { 0%, 100% { opacity: 0.2; transform: scale(0.85); } 50% { opacity: 0.9; transform: scale(1.25); } }
+.bunker-bot-card.bb-accent-eyes #bb-eyes { filter: drop-shadow(0 0 6px var(--interactive-accent)); }
+.bunker-bot-card.bb-accent-eyes #bb-eyes path,
+.bunker-bot-card.bb-accent-eyes #bb-eyes circle,
+.bunker-bot-card.bb-accent-eyes #bb-eyes rect { fill: var(--interactive-accent); }
+.bunker-bot-plant {
+  position: absolute; left: 6px; bottom: 4px; width: 28px; height: 34px;
+  z-index: 6; pointer-events: auto; cursor: default; filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.35));
+}
+.bunker-bot-plant svg { width: 100%; height: 100%; }
+
+/* === Etapp 3: Battery & Coffee meters === */
+.bunker-bot-meters {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 4px auto 6px;
+  padding: 3px 8px;
+  width: fit-content;
+  border-radius: 999px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  position: relative;
+  z-index: 4;
+}
+
+.bb-meter {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bb-meter-icon {
+  font-size: 11px;
+  line-height: 1;
+}
+
+.bb-meter-track {
+  width: 42px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--background-modifier-border);
+  overflow: hidden;
+}
+
+.bb-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.4s ease, background 0.3s ease;
+}
+
+.bb-meter-fill.is-battery {
+  background: #10b981;
+}
+
+.bb-meter-fill.is-coffee {
+  background: #d97706;
+}
+
+.bb-meter-fill.is-low {
+  background: #ef4444;
+}
+
+.bb-coffee-btn {
+  background: var(--interactive-normal);
+  border: 1px solid var(--background-modifier-border);
+  color: var(--text-normal);
+  border-radius: 999px;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.bb-coffee-btn:hover {
+  background: var(--interactive-hover);
+}

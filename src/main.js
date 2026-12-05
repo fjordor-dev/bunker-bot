@@ -13,7 +13,12 @@ const DEFAULT_SETTINGS = {
   showBubbles: true,
   autopilot: true,
   dailyRhythm: true,
-  decemberMode: "auto", // "auto" | "on" | "off"
+  decemberMode: "auto", // "auto" | "on" | "off" (legacy)
+  seasonMode: "auto", // "auto" | "december" | "halloween" | "summer" | "newyear" | "off"
+  useAccentColor: true,
+  livingBackground: true,
+  showPlant: true,
+  showMeters: true,
   soundEnabled: false,
   soundVolume: 0.25,
   pomodoroMinutes: 25,
@@ -158,6 +163,15 @@ class BunkerBotView extends ItemView {
 
     this.taskCounts = new Map();
     this.completedToday = 0;
+    this.plantStage = 0;
+    this.typingTimestamps = [];
+    this.writerBlockTimer = null;
+    this.sweatbandTimer = null;
+    this.tagFxTimer = null;
+    this.lastTagReactAt = {};
+    this.battery = 85;
+    this.coffee = 70;
+    this.meterTimer = null;
     this.lastTaskReactionAt = 0;
     this.typingBurst = 0;
     this.lastTypingPraiseAt = 0;
@@ -171,11 +185,236 @@ class BunkerBotView extends ItemView {
   getDisplayText() { return "BunkerBot"; }
   getIcon() { return "bot"; }
 
+  getActiveSeason() {
+    const s = this.plugin.settings;
+    let mode = s.seasonMode || "auto";
+    if (mode === "auto" && s.decemberMode === "on") mode = "december";
+    if (mode !== "auto") return mode;
+    const now = new Date();
+    const m = now.getMonth();
+    const d = now.getDate();
+    if ((m === 11 && d === 31) || (m === 0 && d <= 2)) return "newyear";
+    if (m === 11) return "december";
+    if (m === 9) return "halloween";
+    if (m >= 5 && m <= 7) return "summer";
+    return "off";
+  }
+
   isDecemberActive() {
-    const mode = this.plugin.settings.decemberMode || "auto";
-    if (mode === "on") return true;
-    if (mode === "off") return false;
-    return new Date().getMonth() === 11;
+    return this.getActiveSeason() === "december";
+  }
+
+  updateSkyBackground(now = new Date()) {
+    const card = this.containerEl.querySelector("#bb-card");
+    const sky = this.containerEl.querySelector("#bb-sky");
+    if (!card || !sky) return;
+    const enabled = this.plugin.settings.livingBackground !== false;
+    sky.style.display = enabled ? "block" : "none";
+    card.classList.toggle("bb-has-sky", enabled);
+    if (!enabled) return;
+
+    const h = now.getHours();
+    let phase = "night";
+    if (h >= 5 && h < 8) phase = "dawn";
+    else if (h >= 8 && h < 17) phase = "day";
+    else if (h >= 17 && h < 21) phase = "dusk";
+
+    if (sky.dataset.phase === phase) return;
+    sky.dataset.phase = phase;
+    sky.className = `bunker-bot-sky is-${phase}`;
+
+    if (phase === "night") {
+      sky.innerHTML = `
+        <div class="bb-moon"></div>
+        <span class="bb-star" style="top:14%;left:16%;animation-delay:0s"></span>
+        <span class="bb-star" style="top:22%;left:82%;animation-delay:0.8s"></span>
+        <span class="bb-star" style="top:34%;left:26%;animation-delay:1.5s"></span>
+        <span class="bb-star" style="top:12%;left:68%;animation-delay:2.1s"></span>
+        <span class="bb-star" style="top:42%;left:86%;animation-delay:0.4s"></span>
+        <span class="bb-star" style="top:28%;left:12%;animation-delay:1.9s"></span>
+      `;
+    } else if (phase === "dawn" || phase === "dusk") {
+      sky.innerHTML = `<div class="bb-sun is-low"></div>`;
+    } else {
+      sky.innerHTML = `<div class="bb-sun"></div>`;
+    }
+  }
+
+  renderPlant() {
+    const el = this.containerEl.querySelector("#bb-plant");
+    if (!el) return;
+    const show = this.plugin.settings.showPlant !== false;
+    el.style.display = show ? "block" : "none";
+    if (!show) return;
+
+    const st = Math.max(0, Math.min(4, this.plantStage));
+    const pot = `<rect x="4" y="13" width="8" height="3" fill="#b45309"/><rect x="5" y="16" width="6" height="4" fill="#92400e"/>`;
+    let sprout = "";
+    if (st === 0) {
+      sprout = `<rect x="7" y="12" width="2" height="1" fill="#4ade80"/>`;
+    } else if (st === 1) {
+      sprout = `<rect x="7" y="10" width="2" height="3" fill="#22c55e"/><rect x="5" y="10" width="2" height="2" fill="#4ade80"/>`;
+    } else if (st === 2) {
+      sprout = `<rect x="7" y="8" width="2" height="5" fill="#22c55e"/><rect x="5" y="9" width="2" height="2" fill="#4ade80"/><rect x="9" y="8" width="2" height="2" fill="#4ade80"/>`;
+    } else if (st === 3) {
+      sprout = `<rect x="7" y="6" width="2" height="7" fill="#16a34a"/><rect x="4" y="8" width="3" height="2" fill="#4ade80"/><rect x="9" y="7" width="3" height="2" fill="#4ade80"/><rect x="6" y="5" width="4" height="2" fill="#22c55e"/>`;
+    } else {
+      sprout = `<rect x="7" y="6" width="2" height="7" fill="#16a34a"/><rect x="4" y="9" width="3" height="2" fill="#4ade80"/><rect x="9" y="8" width="3" height="2" fill="#4ade80"/><rect x="6" y="3" width="4" height="3" fill="#f43f5e"/><rect x="7" y="4" width="2" height="1" fill="#facc15"/>`;
+    }
+    el.innerHTML = `<svg viewBox="0 0 16 20" shape-rendering="crispEdges">${sprout}${pot}</svg>`;
+    el.title = `Pixel plant (Stage ${st}/4) - grows with tasks & focus sessions`;
+  }
+
+  renderMeters() {
+    const wrap = this.containerEl.querySelector("#bb-meters");
+    if (!wrap) return;
+    const show = this.plugin.settings.showMeters !== false;
+    wrap.style.display = show ? "flex" : "none";
+    if (!show) return;
+
+    const batEl = this.containerEl.querySelector("#bb-battery-fill");
+    const cofEl = this.containerEl.querySelector("#bb-coffee-fill");
+    if (batEl) {
+      batEl.style.width = `${this.battery}%`;
+      batEl.classList.toggle("is-low", this.battery <= 25);
+    }
+    if (cofEl) {
+      cofEl.style.width = `${this.coffee}%`;
+      cofEl.classList.toggle("is-low", this.coffee <= 25);
+    }
+  }
+
+  boostMeters(batDelta = 0, cofDelta = 0) {
+    this.battery = Math.max(0, Math.min(100, this.battery + batDelta));
+    this.coffee = Math.max(0, Math.min(100, this.coffee + cofDelta));
+    this.renderMeters();
+  }
+
+  giveCoffee() {
+    this.resetAfkTimer(true);
+    this.boostMeters(10, 35);
+    this.sound.play("chirp");
+    this.wiggleAntenna();
+    this.spawnFloaters(["☕", "✨"], 3, "#f59e0b");
+    if (!this.pomoRunning && this.parts) {
+      this.showOnlyProp("coffee");
+      this.setMood("happy");
+      this.say("Fresh brew! Energy restored.", 2600);
+      setTimeout(() => {
+        if (this.currentScene === "coffee") this.setMood("normal");
+      }, 2400);
+    }
+  }
+
+  growPlant() {
+    if (this.plantStage < 4) {
+      this.plantStage++;
+      this.renderPlant();
+    this.renderMeters();
+      const el = this.containerEl.querySelector("#bb-plant");
+      if (el) {
+        gsap.fromTo(el, { scale: 0.7 }, { scale: 1, duration: 0.45, ease: "back.out(2.2)" });
+      }
+    }
+  }
+
+  triggerFastTyping() {
+    if (!this.parts || this.isDragging) return;
+    if (this.parts.sweatband) {
+      this.parts.sweatband.style.display = "";
+    }
+    this.wiggleAntenna();
+    this.spawnFloaters(["⚡", "✨"], 2, "#facc15");
+    clearTimeout(this.sweatbandTimer);
+    this.sweatbandTimer = setTimeout(() => {
+      if (this.parts?.sweatband) this.parts.sweatband.style.display = "none";
+    }, 5500);
+  }
+
+  triggerWriterBlockTap() {
+    if (!this.parts || this.isDragging || this.pomoRunning || this.currentScene !== "coffee") return;
+    const u = this.u;
+    const { robot, head, rightArm } = this.parts;
+    gsap.timeline()
+      .to(robot, { scaleX: 1.24, scaleY: 1.24, y: 55 * u, duration: 0.45, ease: "power2.out" })
+      .to(head, { rotation: 6, duration: 0.3 }, "<")
+      .to(rightArm, { rotation: -95, duration: 0.18 })
+      .to(rightArm, { rotation: -75, duration: 0.09, repeat: 3, yoyo: true })
+      .to(robot, { scaleX: 1, scaleY: 1, y: 0, duration: 0.45, delay: 0.35, ease: "power2.inOut" })
+      .to([head, rightArm], { rotation: 0, duration: 0.4 }, "<");
+  }
+
+  triggerTagReaction(tagType) {
+    if (!this.parts || !this.parts.tagProp || !this.parts.headMetrics) return;
+    const now = Date.now();
+    if (now - (this.lastTagReactAt[tagType] || 0) < 20000) return;
+    this.lastTagReactAt[tagType] = now;
+
+    const { hx, hy, hw, hatH } = this.parts.headMetrics;
+    const em = this.parts.eyeMetrics;
+    const prop = this.parts.tagProp;
+    clearTimeout(this.tagFxTimer);
+
+    if (tagType === "idea") {
+      this.setSvgMarkup(prop, `
+        <circle cx="${hx}" cy="${hy - hatH * 0.95}" r="${hw * 0.17}" fill="#facc15" stroke="#ca8a04" stroke-width="${Math.max(1.5, hw * 0.016)}"/>
+        <rect x="${hx - hw * 0.06}" y="${hy - hatH * 0.78}" width="${hw * 0.12}" height="${hw * 0.09}" rx="2" fill="#94a3b8"/>
+        <line x1="${hx}" y1="${hy - hatH * 1.28}" x2="${hx}" y2="${hy - hatH * 1.18}" stroke="#facc15" stroke-width="${Math.max(2, hw * 0.02)}" stroke-linecap="round"/>
+        <line x1="${hx - hw * 0.24}" y1="${hy - hatH * 1.12}" x2="${hx - hw * 0.18}" y2="${hy - hatH * 1.06}" stroke="#facc15" stroke-width="${Math.max(2, hw * 0.02)}" stroke-linecap="round"/>
+        <line x1="${hx + hw * 0.24}" y1="${hy - hatH * 1.12}" x2="${hx + hw * 0.18}" y2="${hy - hatH * 1.06}" stroke="#facc15" stroke-width="${Math.max(2, hw * 0.02)}" stroke-linecap="round"/>
+      `);
+      this.sound.play("chirp");
+      this.setMood("star");
+      this.wiggleAntenna();
+    } else if (tagType === "bug") {
+      const gx = hx + hw * 0.42;
+      const gy = hy + hw * 0.28;
+      this.setSvgMarkup(prop, `
+        <circle cx="${gx}" cy="${gy}" r="${hw * 0.16}" fill="rgba(56,189,248,0.28)" stroke="#e2e8f0" stroke-width="${Math.max(2, hw * 0.025)}"/>
+        <line x1="${gx + hw * 0.11}" y1="${gy + hw * 0.11}" x2="${gx + hw * 0.28}" y2="${gy + hw * 0.28}" stroke="#94a3b8" stroke-width="${Math.max(3, hw * 0.035)}" stroke-linecap="round"/>
+      `);
+      this.setMood("squint");
+    } else if (tagType === "todo") {
+      const nx = hx - hw * 0.56;
+      const ny = hy + hw * 0.16;
+      this.setSvgMarkup(prop, `
+        <rect x="${nx}" y="${ny}" width="${hw * 0.24}" height="${hw * 0.30}" rx="3" fill="#fef9c3" stroke="#ca8a04" stroke-width="${Math.max(1.5, hw * 0.015)}"/>
+        <line x1="${nx + hw * 0.05}" y1="${ny + hw * 0.09}" x2="${nx + hw * 0.19}" y2="${ny + hw * 0.09}" stroke="#475569" stroke-width="${Math.max(1.5, hw * 0.015)}"/>
+        <line x1="${nx + hw * 0.05}" y1="${ny + hw * 0.16}" x2="${nx + hw * 0.17}" y2="${ny + hw * 0.16}" stroke="#475569" stroke-width="${Math.max(1.5, hw * 0.015)}"/>
+        <line x1="${nx + hw * 0.05}" y1="${ny + hw * 0.23}" x2="${nx + hw * 0.15}" y2="${ny + hw * 0.23}" stroke="#475569" stroke-width="${Math.max(1.5, hw * 0.015)}"/>
+      `);
+      this.setMood("squint");
+    } else if (tagType === "urgent") {
+      this.setSvgMarkup(prop, `
+        <circle cx="${hx}" cy="${hy - hatH * 0.92}" r="${hw * 0.14}" fill="#ef4444" stroke="#fca5a5" stroke-width="${Math.max(2, hw * 0.02)}"/>
+      `);
+      this.sound.play("wifi");
+      this.setMood("shocked");
+      gsap.fromTo(prop, { opacity: 1 }, { opacity: 0.2, duration: 0.25, repeat: 9, yoyo: true });
+    } else if (tagType === "read" && em) {
+      const { cx, cy, sep, r } = em;
+      const rad = r * 1.15;
+      this.setSvgMarkup(prop, `
+        <circle cx="${cx - sep}" cy="${cy}" r="${rad}" fill="rgba(255,255,255,0.12)" stroke="#e2e8f0" stroke-width="${Math.max(2, r * 0.22)}"/>
+        <circle cx="${cx + sep}" cy="${cy}" r="${rad}" fill="rgba(255,255,255,0.12)" stroke="#e2e8f0" stroke-width="${Math.max(2, r * 0.22)}"/>
+        <line x1="${cx - sep + rad}" y1="${cy}" x2="${cx + sep - rad}" y2="${cy}" stroke="#e2e8f0" stroke-width="${Math.max(2, r * 0.22)}"/>
+      `);
+    } else if (tagType === "coffee") {
+      this.boostMeters(10, 30);
+      this.showOnlyProp("coffee");
+      this.spawnFloaters(["☕"], 2, "#f59e0b");
+      this.setMood("happy");
+    }
+
+    prop.style.display = "";
+    this.tagFxTimer = setTimeout(() => {
+      if (this.parts?.tagProp) {
+        gsap.killTweensOf(this.parts.tagProp);
+        gsap.set(this.parts.tagProp, { opacity: 1 });
+        this.parts.tagProp.style.display = "none";
+      }
+      if (this.currentScene === "coffee") this.setMood("normal");
+    }, 5200);
   }
 
   getDailyRhythmInfo(now = new Date()) {
@@ -296,12 +535,19 @@ class BunkerBotView extends ItemView {
       this.renderPomodoroUI();
     }
 
+    const cardEl = this.containerEl.querySelector("#bb-card");
+    if (cardEl) cardEl.classList.toggle("bb-accent-eyes", s.useAccentColor !== false);
+    this.updateSkyBackground();
+    this.renderPlant();
     this.updateDecemberVisuals();
 
     if (!s.showBubbles) {
       const bubble = this.containerEl.querySelector("#bb-bubble");
       if (bubble) {
         clearTimeout(this.bubbleTimer);
+    clearTimeout(this.writerBlockTimer);
+    clearTimeout(this.sweatbandTimer);
+    clearTimeout(this.tagFxTimer);
         gsap.to(bubble, { opacity: 0, duration: 0.2 });
       }
     }
@@ -324,18 +570,26 @@ class BunkerBotView extends ItemView {
   }
 
   updateDecemberVisuals() {
-    const active = this.isDecemberActive();
+    const season = this.getActiveSeason();
+    const isDec = season === "december";
+    const isHal = season === "halloween";
+    const isSum = season === "summer";
+    const isNy = season === "newyear";
+
     [this.parts?.santaHat, this.parts?.santaBeard, this.parts?.santaSuit].forEach((el) => {
-      if (el) el.style.display = active ? "" : "none";
+      if (el) el.style.display = isDec ? "" : "none";
     });
+    if (this.parts?.halloweenHat) this.parts.halloweenHat.style.display = isHal ? "" : "none";
+    if (this.parts?.summerGlasses) this.parts.summerGlasses.style.display = isSum ? "" : "none";
+    if (this.parts?.partyHat) this.parts.partyHat.style.display = isNy ? "" : "none";
+
     clearInterval(this.snowTimer);
     this.snowTimer = null;
+    this.containerEl.querySelectorAll(".bunker-bot-snowflake").forEach((el) => el.remove());
 
-    if (active) {
+    if (isDec) {
       this.spawnSnowflake();
       this.snowTimer = setInterval(() => this.spawnSnowflake(), 700);
-    } else {
-      this.containerEl.querySelectorAll(".bunker-bot-snowflake").forEach((el) => el.remove());
     }
   }
 
@@ -408,6 +662,7 @@ class BunkerBotView extends ItemView {
   togglePomodoro() {
     if (this.pomoRunning) {
       clearInterval(this.pomoInterval);
+    clearInterval(this.meterTimer);
       this.pomoInterval = null;
       this.pomoRunning = false;
       this.renderPomodoroUI();
@@ -456,6 +711,8 @@ class BunkerBotView extends ItemView {
       this.pomoMode = "break";
       this.pomoRemainingSec = (Number(this.plugin.settings.pomodoroBreakMinutes) || 5) * 60;
       this.renderPomodoroUI();
+      this.growPlant();
+      this.boostMeters(25, 10);
       this.playScene("celebrate", "FOCUS COMPLETE!", "Awesome session. Time for a break!");
       this.say("Session complete! Take a breather.", 4500);
     } else {
@@ -942,9 +1199,34 @@ class BunkerBotView extends ItemView {
     );
 
     this.registerEvent(
-      this.app.workspace.on("editor-change", () => {
+      this.app.workspace.on("editor-change", (editor) => {
         this.resetAfkTimer(true);
         this.typingBurst++;
+
+        const nowTs = Date.now();
+        this.typingTimestamps.push(nowTs);
+        this.typingTimestamps = this.typingTimestamps.filter((t) => nowTs - t < 4000);
+        if (this.typingTimestamps.length >= 16) {
+          this.typingTimestamps = [];
+          this.triggerFastTyping();
+        }
+
+        clearTimeout(this.writerBlockTimer);
+        this.writerBlockTimer = setTimeout(() => {
+          this.triggerWriterBlockTap();
+        }, 18000);
+
+        if (editor && typeof editor.getCursor === "function") {
+          try {
+            const line = (editor.getLine(editor.getCursor().line) || "").toLowerCase();
+            if (/#(idea|id[eé]|brainstorm)\b/.test(line)) this.triggerTagReaction("idea");
+            else if (/#(bug|fix|error)\b/.test(line)) this.triggerTagReaction("bug");
+            else if (/#(todo|task|wip)\b/.test(line)) this.triggerTagReaction("todo");
+            else if (/#(urgent|important|deadline)\b/.test(line)) this.triggerTagReaction("urgent");
+            else if (/#(book|read|study|research)\b/.test(line)) this.triggerTagReaction("read");
+            else if (/#(coffee|break|fika)\b/.test(line)) this.triggerTagReaction("coffee");
+          } catch {}
+        }
 
         if (
           this.parts &&
@@ -1012,21 +1294,8 @@ class BunkerBotView extends ItemView {
       this.app.vault.on("delete", (file) => {
         if (!(file instanceof TFile) || file.extension !== "md") return;
         this.resetAfkTimer(true);
-        this.say("Poof! Straight into the digital void.");
         if (!this.pomoRunning && this.parts) {
-          this.setMood("shocked");
-          gsap
-            .timeline({
-              onComplete: () => {
-                if (this.currentScene === "coffee") this.setMood("normal");
-              }
-            })
-            .fromTo(
-              this.parts.robot,
-              { x: -12 * this.u },
-              { x: 0, duration: 0.06, repeat: 5, yoyo: true, ease: "power1.inOut" }
-            )
-            .to({}, { duration: 1.0 });
+          this.playScene("sweep");
         }
       })
     );
@@ -1050,6 +1319,8 @@ class BunkerBotView extends ItemView {
         if (newCount > prevCount) {
           this.completedToday += (newCount - prevCount);
           this.updateTaskBadge();
+          this.growPlant();
+          this.boostMeters(15, 10);
           this.playScene("celebrate");
         } else {
           this.completedToday = Math.max(0, this.completedToday - (prevCount - newCount));
@@ -1072,6 +1343,7 @@ class BunkerBotView extends ItemView {
 
   buildUI(container) {
     const card = container.createDiv({ cls: "bunker-bot-card", attr: { id: "bb-card" } });
+    card.createDiv({ cls: "bunker-bot-sky", attr: { id: "bb-sky" } });
     card.createDiv({ cls: "bunker-bot-location", attr: { id: "bb-location" }, text: "LOCAL TIME" });
     card.createDiv({ cls: "bunker-bot-clock", attr: { id: "bb-clock" }, text: "00:00" });
     card.createDiv({ cls: "bunker-bot-date", attr: { id: "bb-date" }, text: "Loading..." });
@@ -1085,11 +1357,25 @@ class BunkerBotView extends ItemView {
     pomo.createEl("button", { cls: "bb-pomo-btn", attr: { id: "bb-pomo-toggle", title: "Start / Pause" }, text: "▶" });
     pomo.createEl("button", { cls: "bb-pomo-btn", attr: { id: "bb-pomo-reset", title: "Reset" }, text: "↺" });
 
+    const meters = card.createDiv({ cls: "bunker-bot-meters", attr: { id: "bb-meters" } });
+    meters.innerHTML = `
+      <div class="bb-meter" title="Battery level">
+        <span class="bb-meter-icon">🔋</span>
+        <div class="bb-meter-track"><div class="bb-meter-fill is-battery" id="bb-battery-fill"></div></div>
+      </div>
+      <div class="bb-meter" title="Coffee level">
+        <span class="bb-meter-icon">☕</span>
+        <div class="bb-meter-track"><div class="bb-meter-fill is-coffee" id="bb-coffee-fill"></div></div>
+      </div>
+      <button class="bb-coffee-btn" id="bb-give-coffee" title="Give BunkerBot a coffee">+☕</button>
+    `;
+
     const stage = card.createDiv({
       cls: "bunker-bot-stage",
       attr: { id: "bb-stage", title: "Click to poke, or drag & drop me!" }
     });
     const bubble = stage.createDiv({ cls: "bunker-bot-bubble", attr: { id: "bb-bubble" } });
+    stage.createDiv({ cls: "bunker-bot-plant", attr: { id: "bb-plant" } });
 
     container.createDiv({ cls: "bunker-bot-headline", attr: { id: "bb-headline" }, text: "Booting up..." });
     container.createDiv({ cls: "bunker-bot-subline", attr: { id: "bb-subline" }, text: "Waking up BunkerBot." });
@@ -1152,6 +1438,16 @@ class BunkerBotView extends ItemView {
       this.registerDomEvent(container.querySelector("#bb-pomo-plus"), "click", () => this.adjustPomodoroMinutes(5));
       this.registerDomEvent(container.querySelector("#bb-pomo-toggle"), "click", () => this.togglePomodoro());
       this.registerDomEvent(container.querySelector("#bb-pomo-reset"), "click", () => this.resetPomodoro());
+      const giveCoffeeBtn = container.querySelector("#bb-give-coffee");
+      if (giveCoffeeBtn) {
+        this.registerDomEvent(giveCoffeeBtn, "click", () => this.giveCoffee());
+      }
+      this.renderMeters();
+      this.meterTimer = setInterval(() => {
+        this.battery = Math.max(5, this.battery - 1);
+        this.coffee = Math.max(0, this.coffee - 1);
+        this.renderMeters();
+      }, 90000);
 
       this.registerDomEvent(card, "mousemove", (e) => {
         if (!this.parts || this.isDragging || this.currentScene === "sleep" || this.currentScene === "inspect") return;
@@ -1498,6 +1794,12 @@ class BunkerBotView extends ItemView {
     const gSantaHat = makeGroup("bb-santa-hat");
     const gSantaBeard = makeGroup("bb-santa-beard");
     const gSantaSuit = makeGroup("bb-santa-suit");
+    const gHalloweenHat = makeGroup("bb-halloween-hat");
+    const gSummerGlasses = makeGroup("bb-summer-glasses");
+    const gPartyHat = makeGroup("bb-party-hat");
+    const gSweatband = makeGroup("bb-sweatband");
+    const gTagProp = makeGroup("bb-tag-prop");
+    const gBroom = makeGroup("bb-broom");
     const gEyesWrap = makeGroup("bb-eyes-wrap");
     const gEyes = makeGroup("bb-eyes");
     const gFaceFx = makeGroup("bb-face-fx");
@@ -1584,6 +1886,7 @@ class BunkerBotView extends ItemView {
     const antennaEls = [];
     let eyeMinL = Infinity, eyeMaxR = -Infinity, eyeMinT = Infinity, eyeMaxB = -Infinity;
     let helmL = Infinity, helmR = -Infinity, helmT = Infinity, helmB = -Infinity;
+    let headMetrics = null;
 
     headCandidates.forEach(({ el, r, nx, ny, nw, nh, fill }) => {
       const relY = (ny - headMinY) / headSpanY;
@@ -1682,6 +1985,51 @@ class BunkerBotView extends ItemView {
       `);
       gSantaBeard.style.display = this.isDecemberActive() ? "" : "none";
       gHead.appendChild(gSantaBeard);
+
+      this.setSvgMarkup(gHalloweenHat, `
+        <ellipse cx="${hx}" cy="${hy + brimH * 0.25}" rx="${hw * 0.54}" ry="${brimH * 0.55}" fill="#1e1b4b" stroke="#312e81" stroke-width="${Math.max(1.2, hw * 0.012)}"/>
+        <path d="M ${hx - hw * 0.30} ${hy + brimH * 0.15} L ${hx + hw * 0.05} ${hy - hatH * 1.15} L ${hx + hw * 0.32} ${hy + brimH * 0.15} Z" fill="#1e1b4b" stroke="#312e81" stroke-width="${Math.max(1.2, hw * 0.012)}"/>
+        <rect x="${hx - hw * 0.27}" y="${hy - brimH * 0.55}" width="${hw * 0.54}" height="${brimH * 0.65}" rx="${brimH * 0.2}" fill="#f97316"/>
+      `);
+      gHalloweenHat.style.display = this.getActiveSeason() === "halloween" ? "" : "none";
+      gHead.appendChild(gHalloweenHat);
+
+      this.setSvgMarkup(gPartyHat, `
+        <path d="M ${hx - hw * 0.26} ${hy + brimH * 0.25} L ${hx} ${hy - hatH * 1.05} L ${hx + hw * 0.26} ${hy + brimH * 0.25} Z" fill="#6366f1" stroke="#4338ca" stroke-width="${Math.max(1.2, hw * 0.012)}"/>
+        <circle cx="${hx}" cy="${hy - hatH * 1.08}" r="${hw * 0.09}" fill="#facc15"/>
+        <circle cx="${hx - hw * 0.08}" cy="${hy - hatH * 0.35}" r="${hw * 0.04}" fill="#f43f5e"/>
+        <circle cx="${hx + hw * 0.09}" cy="${hy - hatH * 0.20}" r="${hw * 0.04}" fill="#38bdf8"/>
+      `);
+      gPartyHat.style.display = this.getActiveSeason() === "newyear" ? "" : "none";
+      gHead.appendChild(gPartyHat);
+
+      if (eyeMetrics) {
+        const { cx, cy, sep, r } = eyeMetrics;
+        const lw = r * 2.3;
+        const lh = r * 1.55;
+        this.setSvgMarkup(gSummerGlasses, `
+          <rect x="${cx - sep - lw / 2}" y="${cy - lh / 2}" width="${lw}" height="${lh}" rx="${r * 0.4}" fill="#0f172a" stroke="#e2e8f0" stroke-width="${Math.max(1.5, r * 0.2)}"/>
+          <rect x="${cx + sep - lw / 2}" y="${cy - lh / 2}" width="${lw}" height="${lh}" rx="${r * 0.4}" fill="#0f172a" stroke="#e2e8f0" stroke-width="${Math.max(1.5, r * 0.2)}"/>
+          <line x1="${cx - sep + lw / 2}" y1="${cy - lh * 0.15}" x2="${cx + sep - lw / 2}" y2="${cy - lh * 0.15}" stroke="#e2e8f0" stroke-width="${Math.max(2, r * 0.25)}"/>
+          <line x1="${cx - sep - lw * 0.25}" y1="${cy + lh * 0.2}" x2="${cx - sep + lw * 0.1}" y2="${cy - lh * 0.25}" stroke="rgba(255,255,255,0.45)" stroke-width="${Math.max(1.5, r * 0.18)}" stroke-linecap="round"/>
+          <line x1="${cx + sep - lw * 0.25}" y1="${cy + lh * 0.2}" x2="${cx + sep + lw * 0.1}" y2="${cy - lh * 0.25}" stroke="rgba(255,255,255,0.45)" stroke-width="${Math.max(1.5, r * 0.18)}" stroke-linecap="round"/>
+        `);
+        gSummerGlasses.style.display = this.getActiveSeason() === "summer" ? "" : "none";
+        gHead.appendChild(gSummerGlasses);
+      }
+
+      headMetrics = { hx, hy, hw, hatH, brimH };
+
+      // Fast-typing sweatband
+      this.setSvgMarkup(gSweatband, `
+        <rect x="${hx - hw * 0.37}" y="${hy + brimH * 0.45}" width="${hw * 0.74}" height="${brimH * 0.72}" rx="${brimH * 0.3}" fill="#ef4444" stroke="#991b1b" stroke-width="${Math.max(1.2, hw * 0.012)}"/>
+        <rect x="${hx - hw * 0.36}" y="${hy + brimH * 0.72}" width="${hw * 0.72}" height="${brimH * 0.18}" fill="#f8fafc"/>
+      `);
+      gSweatband.style.display = "none";
+      gHead.appendChild(gSweatband);
+
+      gTagProp.style.display = "none";
+      gHead.appendChild(gTagProp);
     }
 
     const armThreshold = 0.096;
@@ -1747,6 +2095,18 @@ class BunkerBotView extends ItemView {
       gShadowWrap.appendChild(ellipse);
     }
 
+    if (robotScreenMaxX > robotScreenMinX && robotScreenMaxY > 0) {
+      const bPt = screenToLocal(robotScreenMaxX, robotScreenMaxY);
+      const bx = bPt.x - 10 * this.u;
+      const by = bPt.y - 10 * this.u;
+      this.setSvgMarkup(gBroom, `
+        <line x1="${bx - 35 * this.u}" y1="${by - 210 * this.u}" x2="${bx + 20 * this.u}" y2="${by - 30 * this.u}" stroke="#a16207" stroke-width="${14 * this.u}" stroke-linecap="round"/>
+        <path d="M ${bx - 18 * this.u} ${by - 35 * this.u} L ${bx + 58 * this.u} ${by - 35 * this.u} L ${bx + 74 * this.u} ${by + 16 * this.u} L ${bx - 30 * this.u} ${by + 16 * this.u} Z" fill="#eab308" stroke="#a16207" stroke-width="${5 * this.u}"/>
+      `);
+      gBroom.style.display = "none";
+      gRobot.appendChild(gBroom);
+      gsap.set(gBroom, { transformOrigin: "50% 10%" });
+    }
     parent.appendChild(gShadowWrap);
     parent.appendChild(gRobot);
     parent.appendChild(gCoffee);
@@ -1780,6 +2140,13 @@ class BunkerBotView extends ItemView {
       santaHat: gSantaHat,
       santaBeard: gSantaBeard,
       santaSuit: gSantaSuit,
+      halloweenHat: gHalloweenHat,
+      summerGlasses: gSummerGlasses,
+      partyHat: gPartyHat,
+      sweatband: gSweatband,
+      tagProp: gTagProp,
+      broom: gBroom,
+      headMetrics,
       eyesWrap: gEyesWrap,
       eyes: gEyes,
       faceFx: gFaceFx,
@@ -1907,6 +2274,7 @@ class BunkerBotView extends ItemView {
     const all = [robot, upperBody, head, eyesWrap, antenna, leftArm, rightArm, leftLeg, rightLeg, ...Object.values(props)];
     gsap.killTweensOf(all);
     this.setMood("normal");
+    if (this.parts.broom) this.parts.broom.style.display = "none";
 
     gsap.to(robot, { x: 0, y: 0, rotation: 0, skewX: 0, scaleX: 1, scaleY: 1, duration: 0.25 });
     gsap.to(upperBody, { x: 0, y: 0, rotation: 0, scaleX: 1, scaleY: 1, duration: 0.25 });
@@ -2490,6 +2858,33 @@ class BunkerBotView extends ItemView {
           ease: "power2.out"
         });
     }
+
+    else if (scene === "sweep") {
+      this.setText("Gone!", "Sweeping up the digital crumbs.");
+      this.showOnlyProp(null);
+      this.setMood("squint");
+      this.say("Poof! Sweeping up the crumbs.", 2800);
+      if (this.parts.broom) this.parts.broom.style.display = "";
+      this.spawnFloaters(["·", "•", "✨"], 4, "#94a3b8");
+
+      this.activeTl = gsap.timeline({
+        onComplete: () => {
+          if (this.parts?.broom) this.parts.broom.style.display = "none";
+          this.returnToBaseScene();
+        }
+      });
+
+      this.activeTl
+        .to(upperBody, { rotation: 8, y: 10 * u, duration: 0.25 })
+        .to(rightArm, { rotation: -55, duration: 0.25 }, "<")
+        .to(this.parts.broom, { rotation: 24, x: -30 * u, duration: 0.25, ease: "sine.inOut" })
+        .to(rightArm, { rotation: -25, duration: 0.25, ease: "sine.inOut" }, "<")
+        .to(this.parts.broom, { rotation: -22, x: 25 * u, duration: 0.28, repeat: 3, yoyo: true, ease: "sine.inOut" })
+        .to(rightArm, { rotation: -65, duration: 0.28, repeat: 3, yoyo: true, ease: "sine.inOut" }, "<")
+        .call(() => this.spawnFloaters(["💨", "·"], 3, "#cbd5e1"))
+        .to([upperBody, rightArm], { rotation: 0, y: 0, duration: 0.35 })
+        .to(this.parts.broom, { rotation: 0, x: 0, duration: 0.35 }, "<");
+    }
   }
 
   scheduleNextAutoEvent() {
@@ -2522,6 +2917,7 @@ class BunkerBotView extends ItemView {
     const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const dateEl = this.containerEl.querySelector("#bb-date");
     if (dateEl) dateEl.textContent = `${days[now.getDay()]} · ${months[now.getMonth()]} ${now.getDate()}`;
+    this.updateSkyBackground(now);
 
     if (this.parts && this.plugin.settings.dailyRhythm && !this.pomoRunning && !this.isDragging) {
       const info = this.getDailyRhythmInfo(now);
@@ -2649,16 +3045,68 @@ class BunkerBotSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("December mode")
-      .setDesc("Full Santa suit, beard, and falling snow. Auto turns on in December.")
+      .setName("Match Obsidian accent color")
+      .setDesc("Tint BunkerBot's glowing eyes with your current Obsidian theme accent color.")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.useAccentColor !== false)
+          .onChange(async (value) => {
+            this.plugin.settings.useAccentColor = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Living day/night background")
+      .setDesc("Subtle sky gradient with sun, moon, and twinkling stars that follow the time of day.")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.livingBackground !== false)
+          .onChange(async (value) => {
+            this.plugin.settings.livingBackground = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Show battery & coffee meters")
+      .setDesc("Display BunkerBot's energy and coffee bars with a quick coffee refill button.")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.showMeters !== false)
+          .onChange(async (value) => {
+            this.plugin.settings.showMeters = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Show pixel plant")
+      .setDesc("A tiny pixel plant in the corner that grows as you complete tasks and focus sessions.")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.showPlant !== false)
+          .onChange(async (value) => {
+            this.plugin.settings.showPlant = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Season & holiday outfit")
+      .setDesc("Auto switches between December (Santa), Halloween, Summer shades, and New Year.")
       .addDropdown((dd) =>
         dd
-          .addOption("auto", "Auto (December only)")
-          .addOption("on", "Always on")
+          .addOption("auto", "Auto (by date)")
+          .addOption("december", "December (Santa + snow)")
+          .addOption("halloween", "Halloween (witch hat)")
+          .addOption("summer", "Summer (sunglasses)")
+          .addOption("newyear", "New Year (party hat)")
           .addOption("off", "Off")
-          .setValue(this.plugin.settings.decemberMode)
+          .setValue(this.plugin.settings.seasonMode || "auto")
           .onChange(async (value) => {
-            this.plugin.settings.decemberMode = value;
+            this.plugin.settings.seasonMode = value;
+            this.plugin.settings.decemberMode = value === "december" ? "on" : "off";
             await this.plugin.saveSettings();
           })
       );
