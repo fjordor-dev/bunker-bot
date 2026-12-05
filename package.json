@@ -1,6 +1,6 @@
 {
   "name": "bunker-bot",
-  "version": "1.0.1",
+  "version": "1.1.1",
   "description": "A desktop robot companion living in your Obsidian sidebar.",
   "main": "main.js",
   "scripts": {
